@@ -25,7 +25,7 @@ import { nationSheet, inboxSheet, decisionSheet } from './nation.js';
 import { demandSheet } from './dialogs.js';
 import { endSheet } from './records.js';
 
-export const G = { S: null, me: null, slot: null, map: null, speed: 0, last: 1, skip: null, mode: 'political' };
+export const G = { S: null, me: null, slot: null, map: null, speed: 0, last: 4, skip: null, mode: 'political' };
 let ver = 0, savedVer = 0, saveLater = 0; // has anything changed since the last save that finished?
 let hud = null, raf = 0, prev = 0, acc = 0, uiAt = 0, drawnT = -1, dirty = true, saveAt = 0, seen = null;
 
@@ -294,7 +294,7 @@ onChange.add(() => {
 
 const TIPS = [
   ['Your country', 'Tap one of your provinces. You can build there, raise troops and see how the people feel.'],
-  ['Start the clock', 'Press play. Tap the speed to go faster, hold it to choose. Skip runs until something needs you.'],
+  ['Start the clock', 'Press play. At 60x an hour passes every minute; 1x is real time. Tap the speed to change it, hold it to choose. Skip runs until something needs you.'],
   ['The top bar', 'Gold, food, steel, oil, people and influence, with what you gain each hour. Tap it for the full picture.'],
   ['Troops', 'One unit stands for about a thousand soldiers, or a small group of machines.'],
   ['Look around', 'Tap another country and open its page. Trade with it, court it or check what a hostile act would cost.'],
