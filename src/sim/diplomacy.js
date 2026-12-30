@@ -547,7 +547,10 @@ function cleanup(S) {
   if (c) {
     c.members = c.members.filter(m => alive(S, m) && !isAlly(S, m, c.target));
     const t = S.nat[c.target];
-    if (!c.members.length || !alive(S, c.target) || (S.t - c.t > DAY && menace(S) !== c.target && (t.threat || 0) < THREAT_LINE / 2)) {
+    // the world turns on a new conqueror who has far outgrown the one it is watching
+    const held = n => provsOf(S, n).filter(p => S.prov[p].core !== n).length;
+    const top = S.t % H === 0 ? menace(S) : null, outgrown = top && top !== c.target && held(top) >= 25 && held(top) > 2 * held(c.target);
+    if (outgrown || !c.members.length || !alive(S, c.target) || (S.t - c.t > DAY && menace(S) !== c.target && (t.threat || 0) < THREAT_LINE / 2)) {
       S.coalition = null;
       addNews(S, { kind: 'coalition', text: 'The coalition has broken up.', nids: [c.target] });
     }

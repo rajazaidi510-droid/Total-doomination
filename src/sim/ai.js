@@ -262,7 +262,8 @@ function consider(S, nid) {
     // the bigger the conqueror, the more of them march at once: two at 12 provinces, the whole coalition at a quarter of the map
     && enemies(S, c.target).length < 2 + Math.max(0, provsOf(S, c.target).filter(p => S.prov[p].core !== c.target).length - 12) / 8 && !(n.nuke > 0 && S.nat[c.target].nuke > 0)) {
     const pooled = c.members.reduce((s, m) => s + (S.nat[m].pow || 0), 0);
-    if (pooled > (S.nat[c.target].pow || 0) * 1.3 && chance(S, 0.3 * Math.min(1.5, bold)) && act(S, nid, 'declareWar', { nid: c.target }).ok) {
+    // against a tenth of the map they march whatever the odds
+    if ((pooled > (S.nat[c.target].pow || 0) * 1.3 || provsOf(S, c.target).filter(p => S.prov[p].core !== c.target).length >= 40) && chance(S, 0.3 * Math.min(1.5, bold)) && act(S, nid, 'declareWar', { nid: c.target }).ok) {
       c.lastWar = S.t;
       c.strikeT = S.t + 18 * H;
       return;
