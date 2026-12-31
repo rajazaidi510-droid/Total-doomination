@@ -8,7 +8,7 @@
 // free helpers that let two phones see each other; the game data stays encrypted between them
 const relay = ['eu', 'us'].flatMap(r => [`turn:${r}-0.turn.peerjs.com:3478`, `turn:${r}-0.turn.peerjs.com:3478?transport=tcp`]);
 const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: relay, username: 'peerjs', credential: 'peerjsp' }] };
-const CHUNK = 16000, GATHER = 6000, ANSWER = 180000;
+const CHUNK = 16000, GATHER = 6000, ANSWER = 300000;
 const MORE = 1, TEXT = 2;
 
 const pipe = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
@@ -92,14 +92,20 @@ const manual = {
   async connect(invite, onReply) {
     const sdp = await unpack('I', invite);
     const pc = new RTCPeerConnection(ICE);
+    // 'failed' is ignored on purpose: until the host pastes the reply nothing answers, the phone calls that
+    // failed after about 15 s, and it still connects once the host's side starts knocking
+    let mine = '';
     const opened = new Promise((resolve, reject) => {
-      const fail = () => { pc.close(); reject(new Error('The connection did not open. Ask the host for a new invite and reply quickly.')); };
-      const t = setTimeout(fail, ANSWER);
+      const t = setTimeout(() => {
+        const kinds = text => [...new Set(Array.from(text.matchAll(/ typ (\w+)/g), m => m[1]))].join('+') || 'none';
+        reject(new Error(`The connection did not open. Ask the host for a new invite. (reason: you ${kinds(mine)}, host ${kinds(sdp)})`));
+        pc.close();
+      }, ANSWER);
       pc.ondatachannel = ({ channel: dc }) => { dc.onopen = () => { clearTimeout(t); resolve(channel(pc, dc)); }; };
-      pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'failed') { clearTimeout(t); fail(); } });
     });
     await pc.setRemoteDescription({ type: 'offer', sdp });
-    onReply?.(await pack('R', await describe(pc, await pc.createAnswer())));
+    mine = await describe(pc, await pc.createAnswer());
+    onReply?.(await pack('R', mine));
     return opened;
   },
 };

@@ -88,7 +88,7 @@ function inviteSheet() {
     const reply = paste('Paste their reply here');
     reply.addEventListener('input', () => b.run());
     const mine = h('div', { class: 'stack' }, h('p', { class: 'muted' }, 'Making an invite.'));
-    body.append(h('p', {}, '1. Send this invite to one friend.'), mine, h('p', {}, '2. Paste the reply they send back, then connect. Do it within a minute or two.'), reply,
+    body.append(h('p', {}, '1. Send this invite to one friend.'), mine, h('p', {}, '2. Paste the reply they send back, then connect. The invite lasts five minutes.'), reply,
       btn(b, 'Connect', { why: () => (!invite ? 'The invite is not ready yet.' : reply.value.trim() ? null : 'Paste their reply first.'), onTap: async () => {
         try { await invite.accept(reply.value); toast('Connecting. They will show up in a few seconds.'); back(); } catch (e) { toast(e.message); }
       } }));
