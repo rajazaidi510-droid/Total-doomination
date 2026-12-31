@@ -32,14 +32,20 @@ export function createGuest({ code, name, token }, on) {
     else if (m.t === 'err') { g.close(); on.ended(m.why, !S); }
     else if (m.t === 'no') on.refused?.(m.why);
   }
+  // a one-time invite cannot be redialled, so the visit ends and the host sends a new one
+  function lost() {
+    if (!transport().once) return on.status('Connection lost. Reconnecting.');
+    g.close();
+    on.ended('Connection lost. Ask the host for a new invite.');
+  }
   async function connect() {
     if (dead || joining || c) return;
     joining = true;
     tried = Date.now();
     try {
-      const conn = await transport().connect(code);
+      const conn = await transport().connect(code, on.reply);
       if (dead) return conn.close();
-      const mine = wrap(conn, receive, () => { if (c === mine) { c = null; g.pending.clear(); if (!dead) on.status('Connection lost. Reconnecting.'); } });
+      const mine = wrap(conn, receive, () => { if (c === mine) { c = null; g.pending.clear(); if (!dead) lost(); } });
       c = mine;
       everIn = true;
       heard = Date.now();
@@ -55,7 +61,7 @@ export function createGuest({ code, name, token }, on) {
     if (c) {
       c.send({ t: 'ping' });
       if (quiet > 6000) on.status('Waiting for the host.');
-      if (quiet > 20000) { const old = c; c = null; old.close(); }
+      if (quiet > 20000) { const old = c; c = null; old.close(); lost(); }
     } else if (Date.now() - tried > 2000) connect();
   }, 1500);
   connect();

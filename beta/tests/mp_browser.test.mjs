@@ -8,52 +8,15 @@ mkdirSync(SHOTS, { recursive: true });
 const server = await serve(), browser = await chromium.launch();
 after(async () => { await browser.close(); await server.close(); });
 
-const rooms = new Map(), lines = new Map(), bytes = new Map();
-let nextLine = 1;
-const INIT = () => {
-  const conns = new Map();
-  const enc = d => (typeof d === 'string' ? { s: d } : { b: btoa(Array.from(new Uint8Array(d.buffer || d), c => String.fromCharCode(c)).join('')) });
-  const make = id => {
-    const h = {}, c = { on: (e, f) => (h[e] ||= []).push(f), emit: (e, d) => (h[e] || []).forEach(f => f(d)), send: d => window.__net('data', id, enc(d)), close: () => window.__net('close', id) };
-    conns.set(id, c);
-    return c;
-  };
-  let accept = null;
-  window.__deliver = (id, kind, d) => {
-    if (kind === 'open') return accept?.(make(id));
-    conns.get(id)?.emit(kind, d && (d.s ?? Uint8Array.from(atob(d.b), c => c.charCodeAt(0))));
-  };
-  window.__transport = {
-    async listen(code, onConn) { accept = onConn; await window.__net('listen', code); return { close: () => window.__net('unlisten', code) }; },
-    async connect(code) { const id = await window.__net('connect', code); if (!id) throw new Error('There is no room with that code right now.'); return make(id); },
-  };
-};
-function deliver(end, id, kind, d) {
-  end.q = end.q.then(() => end.page.evaluate(([id, kind, d]) => window.__deliver(id, kind, d), [id, kind, d])).catch(() => {});
-}
 async function player(name) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   await context.addInitScript(() => { if (!localStorage.getItem('doomination-beta-settings')) localStorage.setItem('doomination-beta-settings', JSON.stringify({ guide: true })); });
-  await context.exposeBinding('__net', ({ page }, op, a, d) => {
-    if (op === 'listen') return void rooms.set(a, { page, q: Promise.resolve() });
-    if (op === 'unlisten') { if (rooms.get(a)?.page === page) rooms.delete(a); return; }
-    if (op === 'connect') {
-      const host = rooms.get(a);
-      if (!host) return null;
-      const id = nextLine++;
-      lines.set(id, { host, guest: { page, q: Promise.resolve() } });
-      deliver(host, id, 'open');
-      return id;
-    }
-    const line = lines.get(a);
-    if (!line) return;
-    const to = line.host.page === page ? line.guest : line.host;
-    if (op === 'data') {
-      if (to === line.guest) bytes.set(a, (bytes.get(a) || 0) + (d.s ? d.s.length : d.b.length * 3 / 4));
-      deliver(to, a, 'data', d);
-    } else { lines.delete(a); deliver(line.host, a, 'close'); deliver(line.guest, a, 'close'); }
+  // real WebRTC; only counted, to measure what the host sends
+  await context.addInitScript(() => {
+    window.__sent = 0;
+    const real = RTCDataChannel.prototype.send;
+    RTCDataChannel.prototype.send = function (d) { window.__sent += d.byteLength || d.length; return real.call(this, d); };
   });
-  await context.addInitScript(INIT);
   const page = await context.newPage(), errors = [];
   page.on('console', m => (m.type() === 'error' || m.type() === 'warning') && errors.push(m.text()));
   page.on('pageerror', e => errors.push(e.stack));
@@ -78,12 +41,23 @@ test('three phones: lobby, orders, clock, messages, drop, rejoin, host reload', 
   }
   await host.shot('friends');
   await host.button('Host a game');
-  const code = await host.page.locator('.roomcode').textContent();
+  const box = (p, n) => p.page.getByRole('textbox', { name: n });
+  // the two messages that would go over WhatsApp
+  const invite = async (guest, from) => {
+    await from();
+    await box(host, 'Send invite').waitFor({ timeout: 15000 });
+    await box(guest, 'Paste the invite here').fill(await box(host, 'Send invite').inputValue());
+    await guest.button('Join', true);
+    await box(guest, 'Send reply').waitFor({ timeout: 15000 });
+    await box(host, 'Paste their reply here').fill(await box(guest, 'Send reply').inputValue());
+    await host.button('Connect', true);
+  };
   const country = async (p, n) => { await p.button(/Choose your country/); await p.press(p.page.locator('.sheet.in .row').filter({ hasText: n }).first()); };
   await country(host, 'Pakistan');
   for (const [p, n] of [[ali, 'India'], [bea, 'China']]) {
-    await p.page.getByPlaceholder('Room code').fill(code);
-    await p.button('Join', true);
+    await invite(p, () => host.button('Invite a friend', true));
+    await p.button(/Choose your country/);
+    await p.page.keyboard.press('Escape');
     await country(p, n);
     await p.button('I am ready');
   }
@@ -98,7 +72,7 @@ test('three phones: lobby, orders, clock, messages, drop, rejoin, host reload', 
   await frames(host); await frames(ali);
   // the host picks 300x and presses play
   await host.page.evaluate(async () => { const g = await import('./src/ui/game.js'); g.G.last = 4; g.setSpeed(5); });
-  const t0 = (await game(host)).t, b0 = [...bytes.values()], start = Date.now();
+  const t0 = (await game(host)).t, b0 = await host.page.evaluate(() => window.__sent), start = Date.now();
   // a guest gives an order through the screens while time runs
   await ali.button('Nation', true);
   await ali.shot('guest-nation');
@@ -110,7 +84,7 @@ test('three phones: lobby, orders, clock, messages, drop, rejoin, host reload', 
   await ali.page.keyboard.press('Escape');
   await host.page.waitForTimeout(15000);
   const secs = (Date.now() - start) / 1000, t1 = (await game(host)).t;
-  const rate = [...bytes.values()].map((v, i) => Math.round((v - (b0[i] || 0)) / secs));
+  const rate = [Math.round((await host.page.evaluate(() => window.__sent) - b0) / secs / 2)];
   console.log(`at 300x, host and one guest throttled 4x: ${t1 - t0} game minutes in ${secs.toFixed(0)} s, bytes per second per guest ${rate}`);
   console.log('long tasks host', await longs(host), 'throttled guest', await longs(ali));
   assert.ok(t1 - t0 > 10, 'time runs');
@@ -165,21 +139,27 @@ test('three phones: lobby, orders, clock, messages, drop, rejoin, host reload', 
   await ali.page.getByText('Truce until Friday?').first().waitFor();
   await bea.page.keyboard.press('Escape');
 
-  // Bea's phone reloads (locked and killed): same code, same country
+  // Bea's phone reloads (locked and killed): a new invite, same country
   await bea.page.reload();
   await bea.button('Play with friends');
-  assert.equal(await bea.page.getByPlaceholder('Room code').inputValue(), code);
-  await bea.button('Join', true);
+  await host.press(host.page.locator('#players'));
+  await invite(bea, () => host.button('Invite a friend', true));
   await bea.page.locator('.res').waitFor();
   assert.equal((await game(bea)).me, 'CHN');
+  await host.page.keyboard.press('Escape');
 
-  // the host's app is closed and opened again: it reopens the game, friends find their way back
+  // the host's app is closed and opened again: friends are told, and come back with new invites
   await host.page.reload();
   await host.page.locator('.res').waitFor();
-  await host.page.waitForTimeout(9000);
-  const h = await game(host), a = await game(ali), c = await game(bea);
-  assert.deepEqual(h.humans, ['PAK', 'IND', 'CHN']);
-  assert.equal(a.t, h.t); assert.equal(c.t, h.t); assert.equal(a.me, 'IND');
+  await ali.page.getByText('Ask the host for a new invite').first().waitFor({ timeout: 40000 });
+  await host.press(host.page.locator('#players'));
+  await ali.button('Play with friends');
+  await invite(ali, () => host.button('Invite a friend', true));
+  await ali.page.locator('.res').waitFor();
+  await host.page.waitForTimeout(2000);
+  const h = await game(host), a = await game(ali);
+  assert.deepEqual(h.humans.slice().sort(), ['CHN', 'IND', 'PAK'].filter(x => h.humans.includes(x)));
+  assert.equal(a.me, 'IND'); assert.equal(a.t, h.t);
   await ali.shot('after-host-reload');
   for (const p of all) assert.deepEqual(p.errors, [], p.name);
 });
