@@ -16,31 +16,43 @@ const load = () => lib ||= new Promise((resolve, reject) => {
 });
 
 const NO_BROKER = 'Could not reach the matchmaking service. Check your internet and try again.';
+const WAIT = 25000;
+// the reason code goes on screen: without it a failure on a friend's phone cannot be told apart
 function opened(target, ms, fail) {
   return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(fail)), ms);
+    const no = reason => reject(Object.assign(new Error(`${fail} (reason: ${reason})`), { type: reason }));
+    const t = setTimeout(() => no('timeout'), ms);
     target.on('open', () => { clearTimeout(t); resolve(); });
-    target.on('error', e => { clearTimeout(t); reject(Object.assign(new Error(fail), { type: e?.type })); });
+    target.on('error', e => { clearTimeout(t); no(e?.type || 'unknown'); });
   });
+}
+
+// a peer that has reached the broker, with one quiet second try
+async function reach(id) {
+  const Peer = await load();
+  for (let tries = 1; ; tries++) {
+    const peer = id ? new Peer(id, options()) : new Peer(options());
+    try { await opened(peer, WAIT, NO_BROKER); return peer; }
+    catch (e) {
+      peer.destroy();
+      if (tries === 2 || e.type === 'browser-incompatible' || e.type === 'unavailable-id') throw e;
+    }
+  }
 }
 
 const peerjs = {
   async listen(code, onConn) {
-    const Peer = await load();
-    const peer = new Peer(PREFIX + code, options());
-    try { await opened(peer, 15000, NO_BROKER); } catch (e) { peer.destroy(); throw e; }
+    const peer = await reach(PREFIX + code);
     peer.on('connection', conn => onConn(conn));
     peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
     return { close: () => peer.destroy(), wake: () => { if (peer.disconnected && !peer.destroyed) peer.reconnect(); } };
   },
   async connect(code) {
-    const Peer = await load();
-    const peer = new Peer(options());
+    const peer = await reach();
     try {
-      await opened(peer, 10000, NO_BROKER);
       const conn = peer.connect(PREFIX + code, { reliable: true });
       await Promise.race([
-        opened(conn, 10000, 'Could not reach that room. Check the code, and that the host has the game on screen.'),
+        opened(conn, WAIT, 'Could not reach that room. Check the code, and that the host has the game on screen.'),
         new Promise((_, reject) => peer.on('error', () => reject(new Error('There is no room with that code right now.')))),
       ]);
       conn.on('close', () => peer.destroy());
