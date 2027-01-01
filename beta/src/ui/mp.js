@@ -1,7 +1,7 @@
 // "Play with friends": the lobby, the little players button, messages, and the glue between a room and the game screen.
 import { createHost, MAX_PLAYERS } from '../net/host.js';
 import { createGuest } from '../net/guest.js';
-import { transport } from '../net/transport.js';
+import { transport, BUILD } from '../net/transport.js';
 import { newGame, forgetOwners } from '../core/state.js';
 import { W } from '../sim/world.js';
 import { h, Binder } from './dom.js';
@@ -216,7 +216,8 @@ export function friendsSheet() {
       btn(b, 'Host a game', { cls: 'primary', onTap: hostRoom }),
       h('label', { class: 'field' }, h('span', {}, 'Or join a friend'), code),
       btn(b, 'Join', { why: () => (typed().length === 5 ? null : 'Type the 5 letter room code.'), onTap: () => join(typed()) }),
-      h('p', { class: 'muted' }, 'The host keeps the game on screen. To carry on another day, the host opens it from Saved games and friends join with the same code.'));
+      h('p', { class: 'muted' }, 'The host keeps the game on screen. To carry on another day, the host opens it from Saved games and friends join with the same code.'),
+      h('p', { class: 'muted' }, `Beta build ${BUILD}. Everyone needs the same number.`));
   });
 }
 
