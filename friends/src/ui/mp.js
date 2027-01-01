@@ -74,6 +74,7 @@ async function listen(M) {
 function run(M) {
   mp.on = M;
   awake();
+  M.status = 'Opening the room. Wait a moment before you share the code.';
   M.timer = setInterval(() => { if (document.hidden) return; if (G.speed) M.by = null; M.host.tick(); paint(); }, 180);
   listen(M);
 }

@@ -21,7 +21,7 @@ test('with PeerJS blocked a guest still joins, a wrong code says so, and nothing
     }));
     const page = await context.newPage();
     await page.goto(server.url);
-    await page.evaluate(() => { window.__services = ['wss://dead.invalid', 'wss://tracker.test']; });
+    await page.evaluate(() => { window.__services = ['wss://dead.invalid', 'wss://tracker.test']; window.__patience = 25000; });
     return page;
   };
   try {
@@ -41,7 +41,7 @@ test('with PeerJS blocked a guest still joins, a wrong code says so, and nothing
     assert.equal(await join('ABCDE', 300000), 'back 300000');
     await host.evaluate(() => { lines.forEach(w => { w.dead = true; }); setTimeout(() => room.wake(), 15000); });
     assert.equal(await join('ABCDE', 5), 'back 5', 'joins once the host wakes up');
-    assert.match(await join('WRONG', 1), /no room with that code/);
+    assert.match(await join('WRONG', 1), /Nobody answered under that code/);
     assert.ok(!seen.some(t => /candidate|ABCDE|ufrag/.test(t)), 'addresses and the code stay locked');
   } finally { await browser.close(); await server.close(); }
 });

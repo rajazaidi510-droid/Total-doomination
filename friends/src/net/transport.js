@@ -7,7 +7,7 @@
 //   conn: send(string|bytes), on('data'|'close', fn), close()
 // shortcut: the relay is one person's free public server (github.com/evan-brass/swbrd) with no promises; a TURN account of our own goes in ICE if it ever stops
 
-export const BUILD = 12; // on screen in every error
+export const BUILD = 13; // on screen in every error
 const PREFIX = 'doomination-beta-';
 const SERVICES = ['wss://tracker.openwebtorrent.com', 'wss://tracker.webtorrent.dev'];
 const services = () => globalThis.__services || SERVICES; // tests point these at their own
@@ -23,7 +23,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const problem = (rank, text, reason) => Object.assign(new Error(`${text} (${reason ? reason + ', ' : ''}build ${BUILD})`), { rank });
 const NO_LINK = 'Found the room, but neither a direct link nor the relay worked. Try again in a minute.';
 const ASLEEP = 'That room exists, but the host\'s phone is not answering. Ask them to open the game and keep the screen on.';
-const NO_ROOM = 'There is no room with that code right now. Check the code, and that the host has the game on screen.';
+const NO_ROOM = 'Nobody answered under that code. Check the code, and that the host still has the room on screen.';
 const NO_SERVICE = 'None of the matchmaking services answered. Check your internet and try again.';
 
 // ---- way 1: PeerJS, as in the auction game ----
@@ -82,7 +82,7 @@ function fromChannel(pc, dc) {
 async function peerJoin(code) {
   let peer, last, conn;
   for (let i = 0; i < 2 && !peer; i++) { try { peer = await reach(); } catch (e) { last = e; await sleep(600); } }
-  if (!peer) throw problem(0, NO_SERVICE, last.message);
+  if (!peer) throw problem(0, NO_SERVICE, 'P ' + last.message);
   try {
     conn = peer.connect(PREFIX + code, { reliable: true, serialization: 'json' });
     await Promise.race([opened(conn, 20000), new Promise((_, no) => peer.on('error', e => no(new Error(e?.type || 'unknown'))))]);
@@ -103,15 +103,10 @@ async function lock(code) {
     async open(text) { try { const [iv, body] = text.split('.'); return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64(iv) }, key, fromBase64(body)))); } catch { return null; } },
   };
 }
-// one complete description, addresses included, so a single note each way is enough
-async function describe(pc) {
-  await pc.setLocalDescription();
-  if (pc.iceGatheringState !== 'complete') await new Promise(done => {
-    setTimeout(done, 6000);
-    pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && done());
-    pc.addEventListener('icecandidate', e => / typ relay /.test(e.candidate?.candidate) && setTimeout(done, 200)); // the relay is the last one worth waiting for
-  });
-  return pc.localDescription.sdp;
+// Nobody waits for the full list of addresses: notes go out at once and are repeated with whatever is known by then.
+const lines = sdp => sdp.match(/a=candidate:.*/g) || [];
+function addNew(pc, sdp, had) {
+  for (const l of lines(sdp)) if (!had.has(l)) { had.add(l); pc.addIceCandidate({ candidate: l.slice(2), sdpMid: '0', sdpMLineIndex: 0 }).catch(() => {}); }
 }
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), b => b.toString(16).padStart(2, '0')).join('');
 // resolves once the tracker has answered our first announcement
@@ -137,11 +132,19 @@ function tracker(url, room, me, onNote, onDrop) {
 async function trackerHost(code, onConn, isUp) {
   const { room, seal, open } = await lock(code), me = newId(), answers = new Map(), boxes = new Set(), hurry = new Set();
   let over = false;
-  async function answer(offer) {
-    const pc = new RTCPeerConnection(ice());
-    pc.ondatachannel = ({ channel }) => { const go = () => onConn(fromChannel(pc, channel)); if (channel.readyState === 'open') go(); else channel.onopen = go; };
-    await pc.setRemoteDescription({ type: 'offer', sdp: offer });
-    return describe(pc);
+  // the first note from a guest opens a connection, the later ones only add addresses; the reply is always our latest
+  async function answer(g, offer) {
+    let it = answers.get(g);
+    if (!it) {
+      const pc = new RTCPeerConnection(ice());
+      it = { pc, had: new Set(lines(offer)) };
+      answers.set(g, it);
+      pc.ondatachannel = ({ channel }) => { const go = () => onConn(fromChannel(pc, channel)); if (channel.readyState === 'open') go(); else channel.onopen = go; };
+      it.ready = pc.setRemoteDescription({ type: 'offer', sdp: offer }).then(() => pc.setLocalDescription());
+    }
+    await it.ready;
+    addNew(it.pc, offer, it.had);
+    return it.pc.localDescription.sdp;
   }
   async function keep(url) {
     while (!over) {
@@ -151,8 +154,7 @@ async function trackerHost(code, onConn, isUp) {
           const note = m.offer && await open(String(m.offer.sdp));
           if (over || typeof note?.sdp !== 'string' || answers.size > 200) return;
           const g = m.peer_id;
-          if (!answers.has(g)) answers.set(g, answer(note.sdp).catch(() => null)); // the same guest asks on every tracker
-          const sdp = await answers.get(g);
+          const sdp = await answer(g, note.sdp).catch(() => null);
           if (sdp) box?.send({ to_peer_id: g, offer_id: m.offer_id, answer: { type: 'answer', sdp: await seal({ sdp }) } });
         }, dropped).then(b => { if (over) return b.close(); box = b; boxes.add(b); isUp(); }, failed));
       } catch { /* this one is down: the others carry on */ }
@@ -166,28 +168,46 @@ async function trackerHost(code, onConn, isUp) {
     fresh() { for (const b of [...boxes]) b.drop(); setTimeout(() => { hurry.forEach(r => r()); hurry.clear(); }, 50); },
   };
 }
-async function trackerJoin(code) {
-  const { room, seal, open } = await lock(code), me = newId(), pc = new RTCPeerConnection(ice()), boxes = [], reasons = [];
-  let answered = false, over = false;
+async function trackerJoin(code, say) {
+  const { room, seal, open } = await lock(code), me = newId(), pc = new RTCPeerConnection(ice()), boxes = new Set(), had = new Set();
+  let answered = null, over = false;
+  const dc = pc.createDataChannel('game');
+  const linked = new Promise(r => { dc.onopen = r; });
+  const state = services().map(() => 'waiting');
+  async function keep(url, i) {
+    while (!over) {
+      let box;
+      try {
+        await new Promise((dropped, failed) => tracker(url, room, me, async m => {
+          const note = m.answer && await open(String(m.answer.sdp));
+          if (!note?.sdp || over) return;
+          if (!answered) { lines(note.sdp).forEach(l => had.add(l)); answered = pc.setRemoteDescription({ type: 'answer', sdp: note.sdp }); say?.('Found the host. Connecting.'); }
+          await answered;
+          addNew(pc, note.sdp, had);
+        }, dropped).then(async b => {
+          if (over) return b.close();
+          box = b; boxes.add(b); state[i] = 'ok';
+          // a tracker hands each offer to one random member of the room, so everyone gets a copy; only the host answers
+          while (!over && boxes.has(b)) {
+            const sdp = await seal({ sdp: pc.localDescription.sdp });
+            b.send({ uploaded: 0, downloaded: 0, left: 1, numwant: 8, offers: Array.from({ length: 8 }, () => ({ offer_id: newId(), offer: { type: 'offer', sdp } })) });
+            await sleep(2000);
+          }
+        }, failed));
+      } catch (e) { state[i] = e.message; }
+      boxes.delete(box);
+      if (!over) await sleep(2000);
+    }
+  }
   try {
-    const dc = pc.createDataChannel('game');
-    const linked = new Promise(r => { dc.onopen = r; });
-    const offer = describe(pc).then(sdp => seal({ sdp }));
-    const joined = services().map(url => tracker(url, room, me, async m => {
-      const note = m.answer && await open(String(m.answer.sdp));
-      if (!note?.sdp || answered || over) return;
-      answered = true;
-      await pc.setRemoteDescription({ type: 'answer', sdp: note.sdp }).catch(() => {});
-    }).then(async b => {
-      if (over) return b.close();
-      boxes.push(b);
-      const sdp = await offer;
-      // a tracker hands each offer to one random member of the room, so everyone gets a copy; only the host answers
-      while (!answered && !over) { b.send({ uploaded: 0, downloaded: 0, left: 1, numwant: 8, offers: Array.from({ length: 8 }, () => ({ offer_id: newId(), offer: { type: 'offer', sdp } })) }); await sleep(3000); }
-    }, e => { reasons.push(e.message); throw e; }));
-    const allDown = Promise.allSettled(joined).then(all => (all.every(x => x.status === 'rejected') ? 0 : new Promise(() => {})));
-    await Promise.race([linked, allDown, sleep(16000).then(() => answered && Promise.race([linked, sleep(15000)]))]);
-    if (dc.readyState !== 'open') throw answered ? problem(3, NO_LINK, pc.iceConnectionState) : boxes.length ? problem(1, NO_ROOM) : problem(0, NO_SERVICE, reasons.join('/') || 'timeout');
+    await pc.setLocalDescription();
+    services().forEach(keep);
+    // patient on purpose: the host may be in another app sending the code
+    await Promise.race([linked, (async () => {
+      for (const end = Date.now() + (globalThis.__patience || 60000); Date.now() < end && !answered;) { await sleep(500); if (Date.now() > end - 45000 && boxes.size) say?.('Waiting for the host to come back to the game.'); }
+      if (answered) await sleep(30000);
+    })()]);
+    if (dc.readyState !== 'open') { const why = 'T ' + state.join('/'); throw answered ? problem(3, NO_LINK, pc.iceConnectionState) : state.includes('ok') ? problem(1, NO_ROOM, why) : problem(0, NO_SERVICE, why); }
     return fromChannel(pc, dc);
   } catch (e) { pc.close(); throw e; }
   finally { over = true; boxes.forEach(b => b.close()); }
@@ -220,19 +240,18 @@ const direct = {
       })();
     });
   },
-  // keeps knocking for up to a minute: the host's phone may be waking up
-  async connect(code) {
-    for (let none = 0, end = Date.now() + 60000; ; ) {
-      let won = null;
-      const ways = [peerJoin(code), trackerJoin(code)].map(p => p.then(c => { if (won) { c.close(); return new Promise(() => {}); } return won = c; }));
-      try { return await Promise.any(ways); }
-      catch (e) {
-        const worst = e.errors.sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1))[0];
-        if (worst.rank === 1) none++;
-        if (none >= 2 || Date.now() > end) throw worst;
-        await sleep(1000);
+  // both ways keep knocking for about a minute; the first one through wins
+  async connect(code, say) {
+    let won = null, over = false;
+    const knock = async () => {
+      for (;;) {
+        try { return await peerJoin(code); } catch (e) { if (over) throw e; await sleep(1500); if (over) throw e; }
       }
-    }
+    };
+    const first = p => p.then(c => { if (won) { c.close(); return new Promise(() => {}); } over = true; return won = c; });
+    const slow = first(trackerJoin(code, say)).finally(() => { over = true; });
+    try { return await Promise.any([first(knock()), slow]); }
+    catch (e) { throw e.errors.sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1))[0]; }
   },
 };
 export const transport = () => globalThis.__transport || direct;

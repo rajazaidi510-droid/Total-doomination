@@ -37,7 +37,7 @@ export function createGuest({ code, name, token }, on) {
     joining = true;
     tried = Date.now();
     try {
-      const conn = await transport().connect(code);
+      const conn = await transport().connect(code, text => c || on.status(text));
       if (dead) return conn.close();
       const mine = wrap(conn, receive, () => { if (c === mine) { c = null; g.pending.clear(); if (!dead) on.status('Connection lost. Reconnecting.'); } });
       c = mine;
