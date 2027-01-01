@@ -166,8 +166,7 @@ svg.chart path{stroke:var(--line);stroke-dasharray:4 4;vector-effect:non-scaling
 .players .flag{display:block;width:24px;height:auto}
 .players .off{opacity:.3}
 .players small{color:var(--muted)}
+.roomcode{font-size:2.6rem;letter-spacing:.3em;text-align:center;font-weight:700;-webkit-user-select:text;user-select:text}
 .lobby .col{max-height:100%}
 .lobby .page{overflow-y:auto;overscroll-behavior:contain}
 .chatlog p{margin:var(--s2) 0}
-
-textarea.code{word-break:break-all;resize:none}

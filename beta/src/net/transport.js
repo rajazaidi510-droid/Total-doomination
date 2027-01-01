@@ -1,112 +1,68 @@
-// The only file that knows how players reach each other: two messages the players pass to each other
-// themselves (WhatsApp or anything), so no matchmaking service is involved.
-//   listen(code, onConn) -> {invite(), close()}    invite() -> {text, accept(reply)}
-//   connect(inviteText, onReply) -> conn           onReply(text) is what the guest sends back
+// The only file that knows how players reach each other.
+//   listen(code, onConn) -> {close()}     connect(code) -> conn
 //   conn: send(string|bytes), on('data'|'close', fn), close()
-// Tests of the game logic replace it by setting globalThis.__transport.
+// Tests replace it by setting globalThis.__transport. The real one is PeerJS: its public broker only introduces
+// the two phones, then the game travels directly between them.
+const PREFIX = 'doomination-beta-';
+// PeerJS's own default relays were shut down in 2023, so they are replaced here.
+// shortcut: no relay, so two networks that block direct links cannot play; add a TURN login to this list to fix that
+const ICE = [{ urls: 'stun:stun.l.google.com:19302' }];
+const options = () => ({ debug: 0, config: { iceServers: ICE }, ...globalThis.__peerOptions }); // tests point this at a local broker
 
-// free helpers that let two phones see each other; the game data stays encrypted between them
-const relay = ['eu', 'us'].flatMap(r => [`turn:${r}-0.turn.peerjs.com:3478`, `turn:${r}-0.turn.peerjs.com:3478?transport=tcp`]);
-const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: relay, username: 'peerjs', credential: 'peerjsp' }] };
-const CHUNK = 16000, GATHER = 6000, ANSWER = 300000;
-const MORE = 1, TEXT = 2;
+let lib = null;
+const load = () => lib ||= new Promise((resolve, reject) => {
+  const s = document.createElement('script');
+  s.src = new URL('../vendor/peerjs.min.js', import.meta.url).href;
+  s.onload = () => resolve(globalThis.Peer);
+  s.onerror = () => { lib = null; reject(new Error('The connection library did not load.')); };
+  document.head.append(s);
+});
 
-const pipe = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
-async function pack(kind, sdp) {
-  const z = await pipe(new TextEncoder().encode(sdp), new CompressionStream('deflate-raw'));
-  return `TD${kind}.` + btoa(Array.from(z, c => String.fromCharCode(c)).join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-// finds the code inside whatever was pasted, so copying the whole WhatsApp message works
-async function unpack(kind, pasted) {
-  const what = kind === 'I' ? 'invite' : 'reply';
-  const code = new RegExp(`TD${kind}\\.([A-Za-z0-9_-]{40,8000})`).exec(String(pasted))?.[1];
-  if (!code) throw new Error(`That is not the ${what}. Copy the whole message and paste it again.`);
-  try {
-    const z = Uint8Array.from(atob(code.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
-    return new TextDecoder().decode(await pipe(z, new DecompressionStream('deflate-raw')));
-  } catch { throw new Error(`The ${what} is cut off. Copy the whole message and paste it again.`); }
-}
-// one complete description, addresses included, so a single message each way is enough
-async function describe(pc, description) {
-  await pc.setLocalDescription(description);
-  if (pc.iceGatheringState !== 'complete') await new Promise(done => {
-    setTimeout(done, GATHER);
-    pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && done());
+const NO_BROKER = 'Could not reach the matchmaking service. Check your internet and try again.';
+const WAIT = 25000;
+// the reason code goes on screen: without it a failure on a friend's phone cannot be told apart
+function opened(target, ms, fail) {
+  return new Promise((resolve, reject) => {
+    const no = reason => reject(Object.assign(new Error(`${fail} (reason: ${reason})`), { type: reason }));
+    const t = setTimeout(() => no('timeout'), ms);
+    target.on('open', () => { clearTimeout(t); resolve(); });
+    target.on('error', e => { clearTimeout(t); no(e?.type || 'unknown'); });
   });
-  return pc.localDescription.sdp;
-}
-// a data channel only takes small messages, so big ones travel in pieces
-function channel(pc, dc) {
-  const h = { data: [], close: [] };
-  let parts = [], closed = false;
-  const end = () => { if (closed) return; closed = true; dc.close(); pc.close(); for (const f of h.close) f(); };
-  dc.binaryType = 'arraybuffer';
-  dc.onclose = end;
-  pc.addEventListener('connectionstatechange', () => ['failed', 'closed'].includes(pc.connectionState) && end());
-  dc.onmessage = ({ data }) => {
-    const b = new Uint8Array(data);
-    parts.push(b.subarray(1));
-    if (b[0] & MORE) return;
-    const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-    parts.reduce((at, p) => (all.set(p, at), at + p.length), 0);
-    parts = [];
-    for (const f of h.data) f(b[0] & TEXT ? new TextDecoder().decode(all) : all);
-  };
-  return {
-    on: (event, f) => h[event].push(f),
-    close: end,
-    send(msg) {
-      if (dc.readyState !== 'open') return;
-      const text = typeof msg === 'string', bytes = text ? new TextEncoder().encode(msg) : new Uint8Array(msg);
-      for (let at = 0; at === 0 || at < bytes.length; at += CHUNK) {
-        const piece = bytes.subarray(at, at + CHUNK), out = new Uint8Array(piece.length + 1);
-        out[0] = (at + CHUNK < bytes.length ? MORE : 0) | (text ? TEXT : 0);
-        out.set(piece, 1);
-        dc.send(out);
-      }
-    },
-  };
 }
 
-const manual = {
-  once: true, // an invite works one time: a dropped guest needs a new one
+// a peer that has reached the broker, with one quiet second try
+async function reach(id) {
+  const Peer = await load();
+  for (let tries = 1; ; tries++) {
+    const peer = id ? new Peer(id, options()) : new Peer(options());
+    try { await opened(peer, WAIT, NO_BROKER); return peer; }
+    catch (e) {
+      peer.destroy();
+      if (tries === 2 || e.type === 'browser-incompatible' || e.type === 'unavailable-id') throw e;
+    }
+  }
+}
+
+const peerjs = {
   async listen(code, onConn) {
-    const peers = new Set();
-    return {
-      async invite() {
-        const pc = new RTCPeerConnection(ICE), dc = pc.createDataChannel('game');
-        peers.add(pc);
-        dc.onopen = () => onConn(channel(pc, dc));
-        return {
-          text: await pack('I', await describe(pc, await pc.createOffer())),
-          async accept(reply) {
-            const sdp = await unpack('R', reply);
-            try { await pc.setRemoteDescription({ type: 'answer', sdp }); }
-            catch { throw new Error('That reply does not belong to this invite. Send him the newest one.'); }
-          },
-        };
-      },
-      close: () => peers.forEach(pc => pc.close()),
-    };
+    const peer = await reach(PREFIX + code);
+    peer.on('connection', conn => onConn(conn));
+    peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
+    return { close: () => peer.destroy(), wake: () => { if (peer.disconnected && !peer.destroyed) peer.reconnect(); } };
   },
-  async connect(invite, onReply) {
-    const sdp = await unpack('I', invite);
-    const pc = new RTCPeerConnection(ICE);
-    // 'failed' is ignored on purpose: until the host pastes the reply nothing answers, the phone calls that
-    // failed after about 15 s, and it still connects once the host's side starts knocking
-    let mine = '';
-    const opened = new Promise((resolve, reject) => {
-      const t = setTimeout(() => {
-        const kinds = text => [...new Set(Array.from(text.matchAll(/ typ (\w+)/g), m => m[1]))].join('+') || 'none';
-        reject(new Error(`The connection did not open. Ask the host for a new invite. (reason: you ${kinds(mine)}, host ${kinds(sdp)})`));
-        pc.close();
-      }, ANSWER);
-      pc.ondatachannel = ({ channel: dc }) => { dc.onopen = () => { clearTimeout(t); resolve(channel(pc, dc)); }; };
-    });
-    await pc.setRemoteDescription({ type: 'offer', sdp });
-    mine = await describe(pc, await pc.createAnswer());
-    onReply?.(await pack('R', mine));
-    return opened;
+  async connect(code) {
+    const peer = await reach();
+    try {
+      const conn = peer.connect(PREFIX + code, { reliable: true });
+      await Promise.race([
+        opened(conn, WAIT, 'Found the matchmaking service, but your phone and the host could not link up. Your two networks may block it.'),
+        new Promise((_, reject) => peer.on('error', e => reject(new Error(e?.type === 'peer-unavailable'
+          ? 'There is no room with that code right now. Check the code, and that the host has the game on screen.'
+          : `The connection broke while joining. Try again. (reason: ${e?.type || 'unknown'})`)))),
+      ]);
+      conn.on('close', () => peer.destroy());
+      return conn;
+    } catch (e) { peer.destroy(); throw e; }
   },
 };
-export const transport = () => globalThis.__transport || manual;
+export const transport = () => globalThis.__transport || peerjs;

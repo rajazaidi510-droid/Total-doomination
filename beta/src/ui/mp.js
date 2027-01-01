@@ -60,7 +60,7 @@ function makeHost(room) {
 }
 async function listen(M) {
   try {
-    const l = await transport().listen(M.room.code, c => M.host.accept(c));
+    const l = await transport().listen(M.room.code, c => { toast('A friend is connecting.'); M.host.accept(c); });
     if (mp.on !== M) return l.close();
     M.listener = l;
     M.status = null;
@@ -70,35 +70,6 @@ async function listen(M) {
     M.retry = setTimeout(() => listen(M), 4000); // a room we just left can hold its code for a few seconds
   }
   if (M.lobby) lobbyScreen(); else paint();
-}
-// share sheet on a phone (WhatsApp is in it), clipboard anywhere else; the box stays for copying by hand
-function sendBlock(b, text, label) {
-  const box = h('textarea', { class: 'code', readonly: true, rows: 3, 'aria-label': label });
-  box.value = text;
-  return [box, btn(b, label, { cls: 'primary', onTap: () => {
-    const copy = () => navigator.clipboard?.writeText(text).then(() => toast('Copied. Paste it in WhatsApp.'), () => { box.select(); toast('Hold the box to copy it.'); });
-    if (navigator.share) navigator.share({ text }).catch(e => e.name !== 'AbortError' && copy()); else copy();
-  } })];
-}
-const paste = label => h('textarea', { class: 'code', rows: 3, placeholder: label, 'aria-label': label, autocomplete: 'off', spellcheck: 'false' });
-function inviteSheet() {
-  const M = mp.on;
-  let invite = null;
-  open({ id: 'invite', title: 'Invite a friend', tall: true }, (body, b) => {
-    const reply = paste('Paste their reply here');
-    reply.addEventListener('input', () => b.run());
-    const mine = h('div', { class: 'stack' }, h('p', { class: 'muted' }, 'Making an invite.'));
-    body.append(h('p', {}, '1. Send this invite to one friend.'), mine, h('p', {}, '2. Paste the reply they send back, then connect. The invite lasts five minutes.'), reply,
-      btn(b, 'Connect', { why: () => (!invite ? 'The invite is not ready yet.' : reply.value.trim() ? null : 'Paste their reply first.'), onTap: async () => {
-        try { await invite.accept(reply.value); toast('Connecting. They will show up in a few seconds.'); back(); } catch (e) { toast(e.message); }
-      } }));
-    Promise.resolve(M.listener?.invite()).then(i => {
-      if (!i) throw new Error('The room is not open yet. Close this and try again.');
-      invite = i;
-      mine.replaceChildren(...sendBlock(b, `Total Doomination invite. Copy this whole message and paste it under Join: ${i.text}`, 'Send invite'));
-      b.run();
-    }).catch(e => mine.replaceChildren(h('p', { role: 'status' }, e.message)));
-  });
 }
 function run(M) {
   mp.on = M;
@@ -130,10 +101,10 @@ function start() {
 // ---- guest ----
 function join(code) {
   leave();
-  const M = { role: 'guest', status: 'Connecting.', lobby: true, reply: null };
+  const M = { role: 'guest', code, status: 'Connecting.', lobby: true };
   mp.on = M;
+  local.set('doomination-beta-room', code);
   M.guest = createGuest({ code, name: myName() || 'Friend', token: token() }, {
-    reply: text => { if (mp.on !== M) return; M.reply = text; M.status = null; lobbyScreen(); },
     lobby: m => {
       if (M.lobby) { M.started = m.started; lobbyScreen(); } else paint();
     },
@@ -217,14 +188,14 @@ function lobbyScreen() {
     });
   };
   const notReady = list.length < 2 ? 'Wait for a friend to join.' : list.some(p => !p.nid) ? 'Everyone needs a country.' : list.some(p => !p.ready || !p.online) ? 'Waiting for everyone to be ready.' : null;
+  const code = host ? M.room.code : M.code;
   screen().replaceChildren(h('div', { class: 'menu lobby' }, h('div', { class: 'page' }, h('div', { class: 'col' },
     h('h1', {}, 'Play with friends'),
-    h('p', { class: 'tag' }, host ? `${list.length} of ${MAX_PLAYERS} players. Invite one friend at a time.` : me ? 'You are in.' : 'Send your reply to the host, then stay on this screen.'),
-    !host && !me && M.reply ? h('div', { class: 'stack' }, ...sendBlock(b, `Total Doomination reply: ${M.reply}`, 'Send reply')) : null,
+    h('p', { class: 'tag' }, host ? `Room code. Friends type it in (${list.length} of ${MAX_PLAYERS}).` : `Room ${code}`),
+    host ? h('p', { class: 'roomcode' }, code) : null,
     M.status ? h('p', { role: 'status' }, M.status) : null,
     rows(list.map(p => row(b, { lead: flagOf(p.nid), title: p.name, sub: p.nid ? nationName(p.nid) : 'Choosing a country', trail: () => (!p.online ? 'Away' : p.ready ? 'Ready' : ''), onTap: () => (p === me ? pick() : toast(p.ready ? `${p.name} is ready.` : `${p.name} is not ready yet.`)) }))),
     h('div', { class: 'stack' },
-      host && list.length < MAX_PLAYERS ? btn(b, 'Invite a friend', { cls: list.length < 2 ? 'primary' : '', onTap: inviteSheet }) : null,
       host || me ? btn(b, me?.nid ? 'Change country' : 'Choose your country', { cls: me?.nid ? '' : 'primary', onTap: pick }) : null,
       host ? btn(b, 'Start the game', { cls: 'primary', why: () => notReady, onTap: start })
         : me && !M.started ? btn(b, me.ready ? 'Not ready' : 'I am ready', { cls: me.ready ? '' : 'primary', why: () => (me.nid ? null : 'Choose a country first.'), onTap: () => M.guest.send({ t: 'ready', on: !me.ready }) }) : null,
@@ -236,14 +207,16 @@ export function friendsSheet() {
     const name = h('input', { type: 'text', maxlength: 16, placeholder: 'Your name', autocomplete: 'off' });
     name.value = myName();
     name.addEventListener('input', () => local.set('doomination-beta-name', name.value.replace(/[<>]/g, '').trim()));
-    const invite = paste('Paste the invite here');
-    invite.addEventListener('input', () => b.run());
+    const code = h('input', { type: 'text', maxlength: 5, placeholder: 'Room code', autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false' });
+    code.value = local.get('doomination-beta-room') || '';
+    const typed = () => code.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    code.addEventListener('input', () => b.run());
     body.append(
       h('label', { class: 'field' }, h('span', {}, 'Your name'), name),
       btn(b, 'Host a game', { cls: 'primary', onTap: hostRoom }),
-      h('label', { class: 'field' }, h('span', {}, 'Or join a friend'), invite),
-      btn(b, 'Join', { why: () => (invite.value.trim() ? null : 'Paste the invite your friend sent.'), onTap: () => join(invite.value) }),
-      h('p', { class: 'muted' }, 'The host keeps the game on screen. To carry on another day, the host opens it from Saved games and sends new invites.'));
+      h('label', { class: 'field' }, h('span', {}, 'Or join a friend'), code),
+      btn(b, 'Join', { why: () => (typed().length === 5 ? null : 'Type the 5 letter room code.'), onTap: () => join(typed()) }),
+      h('p', { class: 'muted' }, 'The host keeps the game on screen. To carry on another day, the host opens it from Saved games and friends join with the same code.'));
   });
 }
 
@@ -297,7 +270,7 @@ function playersSheet() {
       trail: () => (to === get().i ? 'Writing to' : ''), onTap: () => { if (get().i !== mine()) { to = to === get().i ? null : get().i; b.run(); } },
     }));
     b.list(log, () => chatLog().slice(-20).map((m, i) => ({ m, i })), x => x.i + chatLine(x.m), get => h('p', {}, chatLine(get().m)), 'No messages yet.');
-    if (!isGuest()) body.append(btn(b, 'Invite a friend', { onTap: inviteSheet }));
+    if (!isGuest()) body.append(h('p', {}, `Room code ${mp.on.room.code}`));
     body.append(
       list,
       b.text('p', 'muted', () => (to == null ? 'Your message goes to everyone. Tap a player to write only to them.' : `Only ${players()[to]?.name} will see it.`)),
