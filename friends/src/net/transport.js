@@ -1,0 +1,215 @@
+// The only file that knows how players reach each other. The game itself always travels directly between the phones;
+// this is about introducing them by room code. Several free services are tried at the same time and the first
+// that works wins, so one of them being down or blocked does not matter:
+//   1. PeerJS, with the same library version and settings as the auction game
+//   2. two public trackers, services made for introducing browsers to each other
+//   listen(code, onConn) -> {close(), wake()}     connect(code) -> conn
+//   conn: send(string|bytes), on('data'|'close', fn), close()
+// shortcut: no relay, so two networks that refuse direct links cannot play; a TURN login in ICE and options() fixes that
+
+export const BUILD = 10; // on screen in every error
+const PREFIX = 'doomination-beta-';
+const SERVICES = ['wss://tracker.openwebtorrent.com', 'wss://tracker.webtorrent.dev'];
+const services = () => globalThis.__services || SERVICES; // tests point these at their own
+const options = () => ({ debug: 0, ...globalThis.__peerOptions });
+const ICE = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// rank: how much the player learns from it; the best one is shown when every way failed
+const problem = (rank, text, reason) => Object.assign(new Error(`${text} (${reason ? reason + ', ' : ''}build ${BUILD})`), { rank });
+const NO_LINK = 'Found the room, but the two phones could not link up. Put both on the same Wi-Fi and try again.';
+const NO_ROOM = 'There is no room with that code right now. Check the code, and that the host has the game on screen.';
+const NO_SERVICE = 'None of the matchmaking services answered. Check your internet and try again.';
+
+// ---- way 1: PeerJS, as in the auction game ----
+let lib = null;
+const load = () => lib ||= new Promise((resolve, reject) => {
+  const s = document.createElement('script');
+  s.src = new URL('../vendor/peerjs.min.js', import.meta.url).href;
+  s.onload = () => resolve(globalThis.Peer);
+  s.onerror = () => { lib = null; reject(new Error('library')); };
+  document.head.append(s);
+});
+const opened = (target, ms) => new Promise((resolve, reject) => {
+  const t = setTimeout(() => reject(new Error('timeout')), ms);
+  target.on('open', () => { clearTimeout(t); resolve(); });
+  target.on('error', e => { clearTimeout(t); reject(new Error(e?.type || 'unknown')); });
+});
+async function reach(id) {
+  const Peer = await load(), peer = id ? new Peer(id, options()) : new Peer(options());
+  try { await opened(peer, 12000); return peer; } catch (e) { peer.destroy(); throw e; }
+}
+// PeerJS takes JSON messages of at most 16 KB: everything travels as base64 pieces
+const PIECE = 12000;
+const toBase64 = bytes => { let t = ''; for (let i = 0; i < bytes.length; i += 8192) t += String.fromCharCode(...bytes.subarray(i, i + 8192)); return btoa(t); };
+const fromBase64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+function framed(on, send, close) {
+  let got = '';
+  return {
+    close,
+    send(msg) {
+      const text = typeof msg === 'string', all = toBase64(text ? new TextEncoder().encode(msg) : new Uint8Array(msg));
+      for (let i = 0; i < all.length; i += PIECE) send({ d: all.slice(i, i + PIECE), last: i + PIECE >= all.length, text });
+    },
+    on(event, f) {
+      if (event !== 'data') return on(event, f);
+      on('data', m => {
+        if (typeof m?.d !== 'string') return;
+        got += m.d;
+        if (!m.last) return;
+        const bytes = fromBase64(got);
+        got = '';
+        f(m.text ? new TextDecoder().decode(bytes) : bytes);
+      });
+    },
+  };
+}
+const fromPeer = conn => framed((e, f) => conn.on(e, f), m => conn.open && conn.send(m), () => conn.close());
+function fromChannel(pc, dc) {
+  const h = { data: [], close: [] };
+  let over = false;
+  const end = () => { if (over) return; over = true; dc.close(); pc.close(); for (const f of h.close) f(); };
+  dc.onclose = end;
+  dc.onmessage = ({ data }) => { const m = JSON.parse(data); for (const f of h.data) f(m); };
+  pc.addEventListener('connectionstatechange', () => ['failed', 'closed'].includes(pc.connectionState) && end());
+  return framed((e, f) => h[e].push(f), m => dc.readyState === 'open' && dc.send(JSON.stringify(m)), end);
+}
+async function peerJoin(code) {
+  let peer, last;
+  for (let i = 0; i < 2 && !peer; i++) { try { peer = await reach(); } catch (e) { last = e; await sleep(600); } }
+  if (!peer) throw problem(0, NO_SERVICE, last.message);
+  try {
+    const conn = peer.connect(PREFIX + code, { reliable: true, serialization: 'json' });
+    await Promise.race([opened(conn, 15000), new Promise((_, no) => peer.on('error', e => no(new Error(e?.type || 'unknown'))))]);
+    conn.on('close', () => peer.destroy());
+    return fromPeer(conn);
+  } catch (e) { peer.destroy(); throw e.message === 'peer-unavailable' ? problem(1, NO_ROOM) : problem(2, NO_LINK, e.message); }
+}
+
+// ---- way 2: trackers. The phones' addresses pass through them, so those are locked with the room code ----
+const hash = async text => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+async function lock(code) {
+  const key = await crypto.subtle.importKey('raw', await hash('doomination key ' + code), 'AES-GCM', false, ['encrypt', 'decrypt']);
+  const room = Array.from((await hash('doomination room ' + code)).subarray(0, 10), b => b.toString(16).padStart(2, '0')).join('');
+  return {
+    room,
+    async seal(o) { const iv = crypto.getRandomValues(new Uint8Array(12)); return toBase64(iv) + '.' + toBase64(new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(o))))); },
+    // null for anything that was not written with this room code
+    async open(text) { try { const [iv, body] = text.split('.'); return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64(iv) }, key, fromBase64(body)))); } catch { return null; } },
+  };
+}
+// one complete description, addresses included, so a single note each way is enough
+async function describe(pc) {
+  await pc.setLocalDescription();
+  if (pc.iceGatheringState !== 'complete') await new Promise(done => {
+    setTimeout(done, 2500);
+    pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && done());
+  });
+  return pc.localDescription.sdp;
+}
+const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), b => b.toString(16).padStart(2, '0')).join('');
+// resolves once the tracker has answered our first announcement
+function tracker(url, room, me, onNote, onDrop) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    let ready = false, again;
+    const send = o => ws.readyState === 1 && ws.send(JSON.stringify({ action: 'announce', info_hash: room, peer_id: me, ...o }));
+    const hello = () => send({ uploaded: 0, downloaded: 0, left: 1, numwant: 0, offers: [] });
+    const box = { send, close: () => { ready = false; clearInterval(again); ws.close(); } };
+    const slow = setTimeout(() => { ws.close(); reject(new Error('timeout')); }, 12000);
+    ws.onopen = () => { hello(); again = setInterval(hello, 45000); };
+    ws.onclose = e => { clearTimeout(slow); clearInterval(again); reject(new Error('closed ' + e.code)); if (ready) { ready = false; onDrop?.(); } };
+    ws.onmessage = ({ data }) => {
+      let m; try { m = JSON.parse(data); } catch { return; }
+      if (m.action !== 'announce') return;
+      if (!ready) { ready = true; clearTimeout(slow); resolve(box); }
+      if (m.offer || m.answer) onNote(m);
+    };
+  });
+}
+async function trackerHost(code, onConn, isUp) {
+  const { room, seal, open } = await lock(code), me = newId(), answers = new Map(), boxes = new Set();
+  let over = false;
+  async function answer(offer) {
+    const pc = new RTCPeerConnection(ICE);
+    pc.ondatachannel = ({ channel }) => { const go = () => onConn(fromChannel(pc, channel)); if (channel.readyState === 'open') go(); else channel.onopen = go; };
+    await pc.setRemoteDescription({ type: 'offer', sdp: offer });
+    return describe(pc);
+  }
+  async function keep(url) {
+    while (!over) {
+      let box;
+      try {
+        await new Promise((dropped, failed) => tracker(url, room, me, async m => {
+          const note = m.offer && await open(String(m.offer.sdp));
+          if (over || typeof note?.sdp !== 'string' || answers.size > 200) return;
+          const g = m.peer_id;
+          if (!answers.has(g)) answers.set(g, answer(note.sdp).catch(() => null)); // the same guest asks on every tracker
+          const sdp = await answers.get(g);
+          if (sdp) box?.send({ to_peer_id: g, offer_id: m.offer_id, answer: { type: 'answer', sdp: await seal({ sdp }) } });
+        }, dropped).then(b => { if (over) return b.close(); box = b; boxes.add(b); isUp(); }, failed));
+      } catch { /* this one is down: the others carry on */ }
+      boxes.delete(box);
+      if (!over) await sleep(4000);
+    }
+  }
+  services().forEach(keep);
+  return () => { over = true; boxes.forEach(b => b.close()); };
+}
+async function trackerJoin(code) {
+  const { room, seal, open } = await lock(code), me = newId(), pc = new RTCPeerConnection(ICE), boxes = [], reasons = [];
+  let answered = false, over = false;
+  try {
+    const dc = pc.createDataChannel('game');
+    const linked = new Promise(r => { dc.onopen = r; });
+    const offer = describe(pc).then(sdp => seal({ sdp }));
+    const joined = services().map(url => tracker(url, room, me, async m => {
+      const note = m.answer && await open(String(m.answer.sdp));
+      if (!note?.sdp || answered || over) return;
+      answered = true;
+      await pc.setRemoteDescription({ type: 'answer', sdp: note.sdp }).catch(() => {});
+    }).then(async b => {
+      if (over) return b.close();
+      boxes.push(b);
+      const sdp = await offer;
+      // a tracker hands each offer to one random member of the room, so everyone gets a copy; only the host answers
+      while (!answered && !over) { b.send({ uploaded: 0, downloaded: 0, left: 1, numwant: 8, offers: Array.from({ length: 8 }, () => ({ offer_id: newId(), offer: { type: 'offer', sdp } })) }); await sleep(3000); }
+    }, e => { reasons.push(e.message); throw e; }));
+    const allDown = Promise.allSettled(joined).then(all => (all.every(x => x.status === 'rejected') ? 0 : new Promise(() => {})));
+    await Promise.race([linked, allDown, sleep(15000).then(() => answered && Promise.race([linked, sleep(12000)]))]);
+    if (dc.readyState !== 'open') throw answered ? problem(2, NO_LINK, pc.iceConnectionState) : boxes.length ? problem(1, NO_ROOM) : problem(0, NO_SERVICE, reasons.join('/') || 'timeout');
+    return fromChannel(pc, dc);
+  } catch (e) { pc.close(); throw e; }
+  finally { over = true; boxes.forEach(b => b.close()); }
+}
+
+// ---- both together ----
+const direct = {
+  listen(code, onConn) {
+    return new Promise((resolve, reject) => {
+      let over = false, peer = null, stopTrackers = null;
+      const room = {
+        close() { over = true; peer?.destroy(); stopTrackers?.(); },
+        wake() { if (peer?.disconnected && !peer.destroyed) peer.reconnect(); },
+      };
+      const up = () => { clearTimeout(t); resolve(room); };
+      const t = setTimeout(() => { room.close(); reject(problem(0, NO_SERVICE, 'host')); }, 30000);
+      trackerHost(code, onConn, up).then(stop => { stopTrackers = stop; if (over) stop(); });
+      (async () => {
+        while (!over && !peer) {
+          try { peer = await reach(PREFIX + code); } catch { await sleep(3000); } // the old tab can hold the code for a while
+        }
+        if (over) return peer?.destroy();
+        peer.on('connection', c => onConn(fromPeer(c)));
+        peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
+        up();
+      })();
+    });
+  },
+  async connect(code) {
+    let won = null;
+    const ways = [peerJoin(code), trackerJoin(code)].map(p => p.then(c => { if (won) { c.close(); return new Promise(() => {}); } return won = c; }));
+    try { return await Promise.any(ways); }
+    catch (e) { throw e.errors.sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1))[0]; }
+  },
+};
+export const transport = () => globalThis.__transport || direct;

@@ -17,6 +17,7 @@ test('a room over real PeerJS: join, a full state in one go, an order, a message
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     await context.addInitScript(([port]) => {
       localStorage.setItem('doomination-beta-settings', JSON.stringify({ guide: true }));
+      window.__services = [];
       window.__peerOptions = { host: '127.0.0.1', port, path: '/', secure: false, config: { iceServers: [] } };
     }, [broker.address().port]);
     const page = await context.newPage(), errors = [];

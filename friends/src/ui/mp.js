@@ -2,7 +2,6 @@
 import { createHost, MAX_PLAYERS } from '../net/host.js';
 import { createGuest } from '../net/guest.js';
 import { transport, BUILD } from '../net/transport.js';
-import { check } from '../net/check.js';
 import { newGame, forgetOwners } from '../core/state.js';
 import { W } from '../sim/world.js';
 import { h, Binder } from './dom.js';
@@ -61,7 +60,7 @@ function makeHost(room) {
 }
 async function listen(M) {
   try {
-    const l = await transport().listen(M.room.code, c => { toast('A friend is connecting.'); M.host.accept(c); });
+    const l = await transport().listen(M.room.code, c => M.host.accept(c));
     if (mp.on !== M) return l.close();
     M.listener = l;
     M.status = null;
@@ -203,14 +202,6 @@ function lobbyScreen() {
       btn(b, 'Leave', { cls: 'quiet', onTap: () => { leave(); menu(); } }))))));
 }
 
-function checkSheet() {
-  open({ id: 'check', title: 'Connection check', tall: true }, body => {
-    const out = h('div', {});
-    body.append(h('p', { class: 'muted' }, 'Takes about 15 seconds. Then take a screenshot of this page.'), out);
-    check(lines => out.replaceChildren(...lines.map(l => h('p', {}, l))));
-  });
-}
-
 export function friendsSheet() {
   open({ id: 'friends', title: 'Play with friends', tall: true }, (body, b) => {
     const name = h('input', { type: 'text', maxlength: 16, placeholder: 'Your name', autocomplete: 'off' });
@@ -226,7 +217,6 @@ export function friendsSheet() {
       h('label', { class: 'field' }, h('span', {}, 'Or join a friend'), code),
       btn(b, 'Join', { why: () => (typed().length === 5 ? null : 'Type the 5 letter room code.'), onTap: () => join(typed()) }),
       h('p', { class: 'muted' }, 'The host keeps the game on screen. To carry on another day, the host opens it from Saved games and friends join with the same code.'),
-      btn(b, 'Connection check', { onTap: checkSheet }),
       h('p', { class: 'muted' }, `Beta build ${BUILD}. Everyone needs the same number.`));
   });
 }

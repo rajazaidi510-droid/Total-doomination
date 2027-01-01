@@ -13,7 +13,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('message', e => { if (e.data === 'skip') self.skipWaiting(); });
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
-  if (e.request.url.startsWith(new URL('beta/', self.registration.scope).href)) return; // the multiplayer beta looks after itself
+  if (['beta/', 'friends/'].some(d => e.request.url.startsWith(new URL(d, self.registration.scope).href))) return; // the multiplayer beta looks after itself
   e.respondWith(caches.open(CACHE).then(async c => (await c.match(e.request, { ignoreSearch: true }))
     || (e.request.mode === 'navigate' && await c.match('index.html'))
     || fetch(e.request)));

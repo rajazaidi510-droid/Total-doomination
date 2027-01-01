@@ -10,4 +10,4 @@ A work of fiction. Countries are real, leaders and events are invented, and the 
 
 ## Tests
 
-Node 22 or newer: `npm test`. The interface tests also need Playwright with Chromium. After changing a shipped file, run `node tools/gen_sw_list.mjs`. The multiplayer tests are in `beta/tests`.
+Node 22 or newer: `npm test`. The interface tests also need Playwright with Chromium. After changing a shipped file, run `node tools/gen_sw_list.mjs`. The multiplayer tests are in `friends/tests`.
