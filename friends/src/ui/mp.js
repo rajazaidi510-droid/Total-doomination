@@ -169,7 +169,7 @@ export function attach(S) {
   if (mp.on?.role === 'host' && mp.on.room === S.mp) return mountPill();
   if (isGuest()) return mountPill();
   if (!S.mp) return;
-  if (reopen(S)) toast('Only players can win online now, so this game goes on.');
+  if (reopen(S)) toast('Online games now end only when one player is left, so this one goes on.');
   leave();
   const M = makeHost(S.mp);
   run(M);

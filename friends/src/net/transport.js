@@ -7,7 +7,7 @@
 //   conn: send(string|bytes), on('data'|'close', fn), close()
 // shortcut: the relay is one person's free public server (github.com/evan-brass/swbrd) with no promises; a TURN account of our own goes in ICE if it ever stops
 
-export const BUILD = 14; // on screen in every error
+export const BUILD = 15; // on screen in every error
 const PREFIX = 'doomination-beta-';
 const SERVICES = ['wss://tracker.openwebtorrent.com', 'wss://tracker.webtorrent.dev'];
 const services = () => globalThis.__services || SERVICES; // tests point these at their own

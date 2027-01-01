@@ -161,7 +161,8 @@ export function watch() {
   // with friends nothing stops the clock for everyone
   if (important && ((settings.pause && !room.mp.on) || G.S.over)) {
     if (!room.isGuest()) setSpeed(0);
-    if (show && !count()) show();
+    // the end is never kept back: an open panel used to hide it, and the game looked alive but took no orders
+    if (G.S.over) { closeAll(); endSheet(); } else if (show && !count()) show();
   }
   return true;
 }

@@ -60,7 +60,7 @@ export function rankingsSheet() {
       row(cb, { title: () => get().text, sub: () => (get().done ? '' : progress(get().id).text), trail: () => (get().done ? 'Done' : '') }),
       meter(cb, () => (get().done ? 1 : progress(get().id).part))));
     body.append(
-      b.text('p', 'muted', () => (G.S.maxDays ? `Day ${day(G.S.t)} of ${G.S.maxDays}. Best score wins at the end.` : G.S.humans ? 'No time limit. It ends when one of the players wins, or only one player still has a country.' : 'No time limit.')),
+      b.text('p', 'muted', () => (G.S.maxDays ? `Day ${day(G.S.t)} of ${G.S.maxDays}. Best score wins at the end.` : G.S.humans ? 'No time limit. The game ends only when one player still has a country.' : 'No time limit.')),
       ...goal('Map you hold', mapShare, WIN.mapShare), ...goal('World wealth you hold', gdpShare, WIN.gdpShare),
       b.text('p', 'brass', () => (G.S.race ? `${nname(G.S.race.who)} is closing on victory. ${dur(G.S.race.startT + G.S.race.needT - G.S.t)} left to stop it.` : '')),
       b.text('p', 'brass', () => (G.S.project ? `The Meridian Project: ${nname(G.S.project.nid)}, ${dur(G.S.project.startT + WIN.projectH * H - G.S.t)} left.` : '')),
@@ -142,7 +142,7 @@ export function endSheet() {
         ['Enemy troops destroyed', num(st.killed)], ['Your dead', num(st.casualties)],
         ['Achievements', String(Object.keys(me().ach).length)],
       ]),
-      ...(victory.canCarryOn(G.S) ? [btn(b, 'Keep playing', { cls: 'primary', onTap: () => { victory.carryOn(G.S); closeAll(); saveNow(); toast('The game goes on until one player is left.'); } })] : G.S.humans && !G.S.mp ? [h('p', { class: 'muted' }, 'The host can tap Keep playing to go on.')] : []),
+      ...(victory.canReopen(G.S) ? [btn(b, 'Keep playing', { cls: 'primary', onTap: () => { victory.reopen(G.S); closeAll(); saveNow(); toast('The game goes on until one player is left.'); } })] : G.S.humans && !G.S.mp ? [h('p', { class: 'muted' }, 'The host can tap Keep playing to go on.')] : []),
       rows(row(b, { title: 'Read the chronicle', onTap: chronicleSheet }), row(b, { title: 'Main menu', onTap: showMenu })));
   });
 }

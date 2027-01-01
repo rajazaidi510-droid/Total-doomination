@@ -13,10 +13,10 @@ const total = S => Object.keys(S.prov).length;
 const live = S => S.order.filter(n => S.nat[n]?.alive);
 const gdpOf = (S, nid) => economy.gdp?.(S, nid) || 0;
 
-// Played online, the world goes on until one of the players wins: the computer's countries cannot end it.
+// Played online, nobody wins on points: the game ends only when a single player still has a country.
 // The room's list is used, not S.humans, because a player who dropped out for a while still counts.
-const players = S => (S.mp ? S.mp.list.map(p => p.nid).filter(Boolean) : null);
-const mayWin = (S, nid) => !S.mp || (!S.mp.endless && players(S).includes(nid));
+const mayWin = S => !S.mp;
+const standing = S => S.mp.list.filter(p => S.nat[p.nid]?.alive).map(p => p.nid);
 
 // share of world power that follows each bloc leader or puppet master
 function following(S) {
@@ -39,16 +39,16 @@ function following(S) {
 
 // who holds a winning position right now
 function leader(S) {
-  for (const n of live(S)) if (mayWin(S, n) && provsOf(S, n).length / total(S) >= WIN.mapShare) return { kind: 'map', who: n };
+  for (const n of live(S)) if (mayWin(S) && provsOf(S, n).length / total(S) >= WIN.mapShare) return { kind: 'map', who: n };
   const world = economy.worldGdp?.(S) || 0;
   // only the few strongest could hold that much of the world's output, so only they are added up
   if (world) for (const n of live(S).sort((a, b) => (S.nat[b].pow || 0) - (S.nat[a].pow || 0)).slice(0, 3))
-    if (mayWin(S, n) && gdpOf(S, n) / world >= WIN.gdpShare) return { kind: 'gdp', who: n };
+    if (mayWin(S) && gdpOf(S, n) / world >= WIN.gdpShare) return { kind: 'gdp', who: n };
   let strongest = 0;
   for (const n of S.order) if (S.nat[n]?.alive && S.nat[n].pow > strongest) strongest = S.nat[n].pow;
   for (const [n, s] of following(S)) {
     // followers are not enough: a weak country that inherited the chair of a big club does not rule the world
-    if (!mayWin(S, n) || !(S.nat[n].pow >= 0.4 * strongest)) continue;
+    if (!mayWin(S) || !(S.nat[n].pow >= 0.4 * strongest)) continue;
     const m = (S.nat[n].mind ||= {});
     m.dip0 ??= s;
     if (s >= 0.5 && s >= m.dip0 + DIP_RISE) return { kind: 'diplomacy', who: n };
@@ -88,7 +88,7 @@ function race(S) {
 
 export const checks = {
   startProject(S, nid, { pid }) {
-    if (!mayWin(S, nid)) return S.mp.endless ? 'This game now only ends when one player is left' : 'Only the players can win this game';
+    if (!mayWin(S)) return 'Online, the game only ends when one player is left';
     const w = WIN.project, n = S.nat[nid], p = S.prov[pid];
     if (S.project) return S.project.nid === nid ? 'Your project is already running' : 'Another nation is already running the project';
     if (!n.techs.includes('project')) return 'Research The Meridian Project first';
@@ -202,28 +202,22 @@ function achievements(S, me) {
   }
 }
 
-// an online game that a computer country ended under the old rules goes on from where it stopped
+// an online game that ended on points under earlier rules goes on from where it stopped
+export const canReopen = S => !!S.mp && !!S.over && standing(S).length > 1;
 export function reopen(S) {
-  if (!S.mp || !S.over || mayWin(S, S.over.winner) || players(S).filter(n => S.nat[n]?.alive).length < 2) return false;
-  S.over = S.race = null;
+  if (!canReopen(S)) return false;
+  S.over = S.race = S.project = null;
   return true;
 }
 
-// the players won or lost on points and want to go on: from here only the last one standing wins
-export const canCarryOn = S => !!S.mp && !!S.over && players(S).filter(n => S.nat[n]?.alive).length > 1;
-export function carryOn(S) {
-  S.mp.endless = true;
-  S.over = S.race = S.project = null;
-}
-
 export function tick(S) {
-  if (S.player && S.nat[S.player] && humans(S).every(h => !S.nat[h]?.alive)) return end(S, null, 'defeat');
+  if (S.player && S.nat[S.player] && (S.mp ? !standing(S).length : humans(S).every(h => !S.nat[h]?.alive))) return end(S, null, 'defeat');
   project(S);
   if (S.over) return;
   const alive = S.t % H === 0 ? live(S) : null;
   if (alive?.length === 1) return end(S, alive[0], 'last');
-  if (alive && S.mp && players(S).length > 1) {
-    const left = players(S).filter(n => S.nat[n]?.alive);
+  if (alive && S.mp?.list.length > 1) {
+    const left = standing(S);
     if (left.length === 1) return end(S, left[0], 'rivals');
   }
   if (S.t % H === 0) race(S);
