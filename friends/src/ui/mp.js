@@ -4,6 +4,7 @@ import { createGuest } from '../net/guest.js';
 import { transport, BUILD } from '../net/transport.js';
 import { newGame, forgetOwners } from '../core/state.js';
 import { W } from '../sim/world.js';
+import { reopen } from '../sim/victory.js';
 import { h, Binder } from './dom.js';
 import { open, back, toast, closeAll } from './sheets.js';
 import { btn, row, rows, choose } from './widgets.js';
@@ -122,6 +123,8 @@ function join(code) {
       if (M.lobby) return;
       // one object for the whole visit: the screens and the map hold on to it
       if (M.guest.S !== M.mirror) { for (const k in M.mirror) if (!(k in M.guest.S)) delete M.mirror[k]; Object.assign(M.mirror, M.guest.S); forgetOwners(M.mirror); }
+      if (M.ended && !G.S.over) closeAll(); // the host chose to keep playing
+      M.ended = !!G.S.over;
       G.speed = M.guest.clock.speed;
       netRefresh();
       paint();
@@ -166,6 +169,7 @@ export function attach(S) {
   if (mp.on?.role === 'host' && mp.on.room === S.mp) return mountPill();
   if (isGuest()) return mountPill();
   if (!S.mp) return;
+  if (reopen(S)) toast('Only players can win online now, so this game goes on.');
   leave();
   const M = makeHost(S.mp);
   run(M);

@@ -5,9 +5,9 @@ import * as economy from '../sim/economy.js';
 import * as nationSim from '../sim/nation.js';
 import { WIN, H } from '../core/config.js';
 import { h } from './dom.js';
-import { open } from './sheets.js';
-import { row, rows, facts, meter } from './widgets.js';
-import { G, me, order, whyNot, myProvs, showOnMap } from './game.js';
+import { open, closeAll, toast } from './sheets.js';
+import { btn, row, rows, facts, meter } from './widgets.js';
+import { G, me, order, whyNot, myProvs, showOnMap, saveNow } from './game.js';
 import { nname, flag, living, pname, costText } from './common.js';
 import { P } from '../map/data.js';
 import { countrySheet } from './country.js';
@@ -60,7 +60,7 @@ export function rankingsSheet() {
       row(cb, { title: () => get().text, sub: () => (get().done ? '' : progress(get().id).text), trail: () => (get().done ? 'Done' : '') }),
       meter(cb, () => (get().done ? 1 : progress(get().id).part))));
     body.append(
-      b.text('p', 'muted', () => (G.S.maxDays ? `Day ${day(G.S.t)} of ${G.S.maxDays}. Best score wins at the end.` : 'No time limit.')),
+      b.text('p', 'muted', () => (G.S.maxDays ? `Day ${day(G.S.t)} of ${G.S.maxDays}. Best score wins at the end.` : G.S.humans ? 'No time limit. It ends when one of the players wins, or only one player still has a country.' : 'No time limit.')),
       ...goal('Map you hold', mapShare, WIN.mapShare), ...goal('World wealth you hold', gdpShare, WIN.gdpShare),
       b.text('p', 'brass', () => (G.S.race ? `${nname(G.S.race.who)} is closing on victory. ${dur(G.S.race.startT + G.S.race.needT - G.S.t)} left to stop it.` : '')),
       b.text('p', 'brass', () => (G.S.project ? `The Meridian Project: ${nname(G.S.project.nid)}, ${dur(G.S.project.startT + WIN.projectH * H - G.S.t)} left.` : '')),
@@ -127,7 +127,7 @@ export function chronicleSheet() {
   });
 }
 
-const HOW = { map: 'held half the map', gdp: 'held the world’s wealth', project: 'completed the Meridian Project', last: 'is the last nation standing', score: 'had the best score when time ran out', diplomacy: 'leads half the world’s power' };
+const HOW = { map: 'held half the map', gdp: 'held the world’s wealth', project: 'completed the Meridian Project', last: 'is the last nation standing', rivals: 'outlived every other player', score: 'had the best score when time ran out', diplomacy: 'leads half the world’s power' };
 export function endSheet() {
   open({ id: 'end', title: G.S.over?.winner === G.me ? 'Victory. Total Doomination.' : 'The game is over', tall: true, root: true }, (body, b) => {
     const { winner, how } = G.S.over, st = me().st;
@@ -142,6 +142,7 @@ export function endSheet() {
         ['Enemy troops destroyed', num(st.killed)], ['Your dead', num(st.casualties)],
         ['Achievements', String(Object.keys(me().ach).length)],
       ]),
+      ...(victory.canCarryOn(G.S) ? [btn(b, 'Keep playing', { cls: 'primary', onTap: () => { victory.carryOn(G.S); closeAll(); saveNow(); toast('The game goes on until one player is left.'); } })] : G.S.humans && !G.S.mp ? [h('p', { class: 'muted' }, 'The host can tap Keep playing to go on.')] : []),
       rows(row(b, { title: 'Read the chronicle', onTap: chronicleSheet }), row(b, { title: 'Main menu', onTap: showMenu })));
   });
 }
