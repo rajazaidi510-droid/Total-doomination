@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { serve, chromium } from './ui_helpers.mjs';
 
-test('with PeerJS blocked a guest still joins, a wrong code says so, and nothing readable passes the tracker', { timeout: 90000 }, async () => {
+test('with PeerJS blocked a guest still joins, a wrong code says so, and nothing readable passes the tracker', { timeout: 110000 }, async () => {
   const server = await serve(), browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
   const swarm = new Map(), seen = [];
   const phone = async () => {
@@ -26,12 +26,21 @@ test('with PeerJS blocked a guest still joins, a wrong code says so, and nothing
   };
   try {
     const host = await phone(), guest = await phone();
-    await host.evaluate(async () => { const { transport } = await import('./src/net/transport.js'); await transport().listen('ABCDE', c => c.on('data', d => c.send('back ' + d.length))); });
+    await host.evaluate(async () => {
+      // what a phone in a pocket does: lines that stay "open" but carry nothing, and no closing event
+      const Real = window.WebSocket; window.lines = [];
+      window.WebSocket = class extends Real {
+        constructor(...a) { super(...a); lines.push(this); const send = this.send.bind(this); this.send = d => this.dead || send(d); this.addEventListener('message', e => this.dead && e.stopImmediatePropagation()); }
+      };
+    });
+    await host.evaluate(async () => { const { transport } = await import('./src/net/transport.js'); window.room = await transport().listen('ABCDE', c => c.on('data', d => c.send('back ' + d.length))); });
     const join = (code, size) => guest.evaluate(async ([code, size]) => {
       const { transport } = await import('./src/net/transport.js');
       try { const c = await transport().connect(code); const r = new Promise(ok => c.on('data', ok)); c.send('x'.repeat(size)); return await r; } catch (e) { return e.message; }
     }, [code, size]);
     assert.equal(await join('ABCDE', 300000), 'back 300000');
+    await host.evaluate(() => { lines.forEach(w => { w.dead = true; }); setTimeout(() => room.wake(), 15000); });
+    assert.equal(await join('ABCDE', 5), 'back 5', 'joins once the host wakes up');
     assert.match(await join('WRONG', 1), /no room with that code/);
     assert.ok(!seen.some(t => /candidate|ABCDE|ufrag/.test(t)), 'addresses and the code stay locked');
   } finally { await browser.close(); await server.close(); }

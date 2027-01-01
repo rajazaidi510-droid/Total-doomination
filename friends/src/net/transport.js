@@ -7,7 +7,7 @@
 //   conn: send(string|bytes), on('data'|'close', fn), close()
 // shortcut: no relay, so two networks that refuse direct links cannot play; a TURN login in ICE and options() fixes that
 
-export const BUILD = 10; // on screen in every error
+export const BUILD = 11; // on screen in every error
 const PREFIX = 'doomination-beta-';
 const SERVICES = ['wss://tracker.openwebtorrent.com', 'wss://tracker.webtorrent.dev'];
 const services = () => globalThis.__services || SERVICES; // tests point these at their own
@@ -17,6 +17,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // rank: how much the player learns from it; the best one is shown when every way failed
 const problem = (rank, text, reason) => Object.assign(new Error(`${text} (${reason ? reason + ', ' : ''}build ${BUILD})`), { rank });
 const NO_LINK = 'Found the room, but the two phones could not link up. Put both on the same Wi-Fi and try again.';
+const ASLEEP = 'That room exists, but the host\'s phone is not answering. Ask them to open the game and keep the screen on.';
 const NO_ROOM = 'There is no room with that code right now. Check the code, and that the host has the game on screen.';
 const NO_SERVICE = 'None of the matchmaking services answered. Check your internet and try again.';
 
@@ -74,15 +75,15 @@ function fromChannel(pc, dc) {
   return framed((e, f) => h[e].push(f), m => dc.readyState === 'open' && dc.send(JSON.stringify(m)), end);
 }
 async function peerJoin(code) {
-  let peer, last;
+  let peer, last, conn;
   for (let i = 0; i < 2 && !peer; i++) { try { peer = await reach(); } catch (e) { last = e; await sleep(600); } }
   if (!peer) throw problem(0, NO_SERVICE, last.message);
   try {
-    const conn = peer.connect(PREFIX + code, { reliable: true, serialization: 'json' });
-    await Promise.race([opened(conn, 15000), new Promise((_, no) => peer.on('error', e => no(new Error(e?.type || 'unknown'))))]);
+    conn = peer.connect(PREFIX + code, { reliable: true, serialization: 'json' });
+    await Promise.race([opened(conn, 12000), new Promise((_, no) => peer.on('error', e => no(new Error(e?.type || 'unknown'))))]);
     conn.on('close', () => peer.destroy());
     return fromPeer(conn);
-  } catch (e) { peer.destroy(); throw e.message === 'peer-unavailable' ? problem(1, NO_ROOM) : problem(2, NO_LINK, e.message); }
+  } catch (e) { peer.destroy(); throw e.message === 'peer-unavailable' ? problem(1, NO_ROOM) : conn?.peerConnection?.remoteDescription ? problem(3, NO_LINK, e.message) : problem(2, ASLEEP, e.message); }
 }
 
 // ---- way 2: trackers. The phones' addresses pass through them, so those are locked with the room code ----
@@ -111,14 +112,15 @@ const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), b => 
 function tracker(url, room, me, onNote, onDrop) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
-    let ready = false, again;
+    let ready = false, again, heard = Date.now();
     const send = o => ws.readyState === 1 && ws.send(JSON.stringify({ action: 'announce', info_hash: room, peer_id: me, ...o }));
     const hello = () => send({ uploaded: 0, downloaded: 0, left: 1, numwant: 0, offers: [] });
-    const box = { send, close: () => { ready = false; clearInterval(again); ws.close(); } };
+    const box = { send, close: () => { ready = false; clearInterval(again); ws.close(); }, drop: () => { box.close(); onDrop?.(); } }; // a dead line may never report its own closing
     const slow = setTimeout(() => { ws.close(); reject(new Error('timeout')); }, 12000);
-    ws.onopen = () => { hello(); again = setInterval(hello, 45000); };
+    ws.onopen = () => { hello(); again = setInterval(() => (Date.now() - heard > 70000 ? box.drop() : hello()), 30000); };
     ws.onclose = e => { clearTimeout(slow); clearInterval(again); reject(new Error('closed ' + e.code)); if (ready) { ready = false; onDrop?.(); } };
     ws.onmessage = ({ data }) => {
+      heard = Date.now();
       let m; try { m = JSON.parse(data); } catch { return; }
       if (m.action !== 'announce') return;
       if (!ready) { ready = true; clearTimeout(slow); resolve(box); }
@@ -127,7 +129,7 @@ function tracker(url, room, me, onNote, onDrop) {
   });
 }
 async function trackerHost(code, onConn, isUp) {
-  const { room, seal, open } = await lock(code), me = newId(), answers = new Map(), boxes = new Set();
+  const { room, seal, open } = await lock(code), me = newId(), answers = new Map(), boxes = new Set(), hurry = new Set();
   let over = false;
   async function answer(offer) {
     const pc = new RTCPeerConnection(ICE);
@@ -149,11 +151,14 @@ async function trackerHost(code, onConn, isUp) {
         }, dropped).then(b => { if (over) return b.close(); box = b; boxes.add(b); isUp(); }, failed));
       } catch { /* this one is down: the others carry on */ }
       boxes.delete(box);
-      if (!over) await sleep(4000);
+      if (!over) await Promise.race([sleep(4000), new Promise(r => { hurry.add(r); })]);
     }
   }
   services().forEach(keep);
-  return () => { over = true; boxes.forEach(b => b.close()); };
+  return {
+    stop() { over = true; boxes.forEach(b => b.close()); },
+    fresh() { for (const b of [...boxes]) b.drop(); setTimeout(() => { hurry.forEach(r => r()); hurry.clear(); }, 50); },
+  };
 }
 async function trackerJoin(code) {
   const { room, seal, open } = await lock(code), me = newId(), pc = new RTCPeerConnection(ICE), boxes = [], reasons = [];
@@ -175,8 +180,8 @@ async function trackerJoin(code) {
       while (!answered && !over) { b.send({ uploaded: 0, downloaded: 0, left: 1, numwant: 8, offers: Array.from({ length: 8 }, () => ({ offer_id: newId(), offer: { type: 'offer', sdp } })) }); await sleep(3000); }
     }, e => { reasons.push(e.message); throw e; }));
     const allDown = Promise.allSettled(joined).then(all => (all.every(x => x.status === 'rejected') ? 0 : new Promise(() => {})));
-    await Promise.race([linked, allDown, sleep(15000).then(() => answered && Promise.race([linked, sleep(12000)]))]);
-    if (dc.readyState !== 'open') throw answered ? problem(2, NO_LINK, pc.iceConnectionState) : boxes.length ? problem(1, NO_ROOM) : problem(0, NO_SERVICE, reasons.join('/') || 'timeout');
+    await Promise.race([linked, allDown, sleep(9000).then(() => answered && Promise.race([linked, sleep(12000)]))]);
+    if (dc.readyState !== 'open') throw answered ? problem(3, NO_LINK, pc.iceConnectionState) : boxes.length ? problem(1, NO_ROOM) : problem(0, NO_SERVICE, reasons.join('/') || 'timeout');
     return fromChannel(pc, dc);
   } catch (e) { pc.close(); throw e; }
   finally { over = true; boxes.forEach(b => b.close()); }
@@ -186,14 +191,18 @@ async function trackerJoin(code) {
 const direct = {
   listen(code, onConn) {
     return new Promise((resolve, reject) => {
-      let over = false, peer = null, stopTrackers = null;
+      let over = false, peer = null, trackers = null, last = Date.now();
+      // a phone that dozed or switched apps comes back with lines that look open and are dead, so they are all renewed
+      const fresh = () => { last = Date.now(); trackers?.fresh(); if (peer && !peer.destroyed) { if (peer.disconnected) peer.reconnect(); else peer.disconnect(); } };
+      const watch = setInterval(() => { const slept = Date.now() - last > 6000; last = Date.now(); if (slept) fresh(); }, 1000);
+      globalThis.addEventListener?.('online', fresh);
       const room = {
-        close() { over = true; peer?.destroy(); stopTrackers?.(); },
-        wake() { if (peer?.disconnected && !peer.destroyed) peer.reconnect(); },
+        close() { over = true; clearInterval(watch); globalThis.removeEventListener?.('online', fresh); peer?.destroy(); trackers?.stop(); },
+        wake: fresh,
       };
       const up = () => { clearTimeout(t); resolve(room); };
       const t = setTimeout(() => { room.close(); reject(problem(0, NO_SERVICE, 'host')); }, 30000);
-      trackerHost(code, onConn, up).then(stop => { stopTrackers = stop; if (over) stop(); });
+      trackerHost(code, onConn, up).then(t => { trackers = t; if (over) t.stop(); });
       (async () => {
         while (!over && !peer) {
           try { peer = await reach(PREFIX + code); } catch { await sleep(3000); } // the old tab can hold the code for a while
@@ -205,11 +214,19 @@ const direct = {
       })();
     });
   },
+  // keeps knocking for up to a minute: the host's phone may be waking up
   async connect(code) {
-    let won = null;
-    const ways = [peerJoin(code), trackerJoin(code)].map(p => p.then(c => { if (won) { c.close(); return new Promise(() => {}); } return won = c; }));
-    try { return await Promise.any(ways); }
-    catch (e) { throw e.errors.sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1))[0]; }
+    for (let none = 0, end = Date.now() + 60000; ; ) {
+      let won = null;
+      const ways = [peerJoin(code), trackerJoin(code)].map(p => p.then(c => { if (won) { c.close(); return new Promise(() => {}); } return won = c; }));
+      try { return await Promise.any(ways); }
+      catch (e) {
+        const worst = e.errors.sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1))[0];
+        if (worst.rank === 1) none++;
+        if (none >= 2 || Date.now() > end) throw worst;
+        await sleep(1000);
+      }
+    }
   },
 };
 export const transport = () => globalThis.__transport || direct;

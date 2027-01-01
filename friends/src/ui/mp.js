@@ -101,7 +101,7 @@ function start() {
 // ---- guest ----
 function join(code) {
   leave();
-  const M = { role: 'guest', code, status: 'Connecting.', lobby: true };
+  const M = { role: 'guest', code, status: 'Looking for the host. This can take up to a minute.', lobby: true };
   mp.on = M;
   local.set('doomination-beta-room', code);
   M.guest = createGuest({ code, name: myName() || 'Friend', token: token() }, {
@@ -191,7 +191,7 @@ function lobbyScreen() {
   const code = host ? M.room.code : M.code;
   screen().replaceChildren(h('div', { class: 'menu lobby' }, h('div', { class: 'page' }, h('div', { class: 'col' },
     h('h1', {}, 'Play with friends'),
-    h('p', { class: 'tag' }, host ? `Room code. Friends type it in (${list.length} of ${MAX_PLAYERS}).` : `Room ${code}`),
+    h('p', { class: 'tag' }, host ? `Room code. Friends type it in (${list.length} of ${MAX_PLAYERS}). Keep this screen open until they are in.` : `Room ${code}`),
     host ? h('p', { class: 'roomcode' }, code) : null,
     M.status ? h('p', { role: 'status' }, M.status) : null,
     rows(list.map(p => row(b, { lead: flagOf(p.nid), title: p.name, sub: p.nid ? nationName(p.nid) : 'Choosing a country', trail: () => (!p.online ? 'Away' : p.ready ? 'Ready' : ''), onTap: () => (p === me ? pick() : toast(p.ready ? `${p.name} is ready.` : `${p.name} is not ready yet.`)) }))),
