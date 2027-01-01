@@ -6,7 +6,7 @@
 const PREFIX = 'doomination-beta-';
 // same settings, library version and message format as the owner's auction game, which is known to work on real phones
 // shortcut: no working relay (PeerJS shut its own down in 2023), so some pairs of networks cannot link; a TURN login in options() fixes that
-export const BUILD = 8; // on screen in every error, so a phone running an old copy can be spotted
+export const BUILD = 9; // on screen in every error, so a phone running an old copy can be spotted
 const options = () => ({ debug: 0, ...globalThis.__peerOptions }); // tests point this at a local broker
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
