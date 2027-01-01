@@ -1,22 +1,27 @@
-// The only file that knows how players reach each other. The game itself always travels directly between the phones;
-// this is about introducing them by room code. Several free services are tried at the same time and the first
+// The only file that knows how players reach each other. The game travels directly between the phones when their
+// networks allow it, and through a relay when they do not. They find each other by room code: Several free services are tried at the same time and the first
 // that works wins, so one of them being down or blocked does not matter:
 //   1. PeerJS, with the same library version and settings as the auction game
 //   2. two public trackers, services made for introducing browsers to each other
 //   listen(code, onConn) -> {close(), wake()}     connect(code) -> conn
 //   conn: send(string|bytes), on('data'|'close', fn), close()
-// shortcut: no relay, so two networks that refuse direct links cannot play; a TURN login in ICE and options() fixes that
+// shortcut: the relay is one person's free public server (github.com/evan-brass/swbrd) with no promises; a TURN account of our own goes in ICE if it ever stops
 
-export const BUILD = 11; // on screen in every error
+export const BUILD = 12; // on screen in every error
 const PREFIX = 'doomination-beta-';
 const SERVICES = ['wss://tracker.openwebtorrent.com', 'wss://tracker.webtorrent.dev'];
 const services = () => globalThis.__services || SERVICES; // tests point these at their own
-const options = () => ({ debug: 0, ...globalThis.__peerOptions });
-const ICE = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] };
+// the login is public: its owner offers it to everyone. What passes through stays encrypted between the players
+const ICE = { iceServers: [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: ['turns:turn.evan-brass.net:443?transport=tcp', 'turn:turn.evan-brass.net'], username: 'user', credential: 'password' },
+] };
+const ice = () => globalThis.__ice || ICE; // tests point this at their own
+const options = () => ({ debug: 0, config: ice(), ...globalThis.__peerOptions });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // rank: how much the player learns from it; the best one is shown when every way failed
 const problem = (rank, text, reason) => Object.assign(new Error(`${text} (${reason ? reason + ', ' : ''}build ${BUILD})`), { rank });
-const NO_LINK = 'Found the room, but the two phones could not link up. Put both on the same Wi-Fi and try again.';
+const NO_LINK = 'Found the room, but neither a direct link nor the relay worked. Try again in a minute.';
 const ASLEEP = 'That room exists, but the host\'s phone is not answering. Ask them to open the game and keep the screen on.';
 const NO_ROOM = 'There is no room with that code right now. Check the code, and that the host has the game on screen.';
 const NO_SERVICE = 'None of the matchmaking services answered. Check your internet and try again.';
@@ -80,7 +85,7 @@ async function peerJoin(code) {
   if (!peer) throw problem(0, NO_SERVICE, last.message);
   try {
     conn = peer.connect(PREFIX + code, { reliable: true, serialization: 'json' });
-    await Promise.race([opened(conn, 12000), new Promise((_, no) => peer.on('error', e => no(new Error(e?.type || 'unknown'))))]);
+    await Promise.race([opened(conn, 20000), new Promise((_, no) => peer.on('error', e => no(new Error(e?.type || 'unknown'))))]);
     conn.on('close', () => peer.destroy());
     return fromPeer(conn);
   } catch (e) { peer.destroy(); throw e.message === 'peer-unavailable' ? problem(1, NO_ROOM) : conn?.peerConnection?.remoteDescription ? problem(3, NO_LINK, e.message) : problem(2, ASLEEP, e.message); }
@@ -102,8 +107,9 @@ async function lock(code) {
 async function describe(pc) {
   await pc.setLocalDescription();
   if (pc.iceGatheringState !== 'complete') await new Promise(done => {
-    setTimeout(done, 2500);
+    setTimeout(done, 6000);
     pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && done());
+    pc.addEventListener('icecandidate', e => / typ relay /.test(e.candidate?.candidate) && setTimeout(done, 200)); // the relay is the last one worth waiting for
   });
   return pc.localDescription.sdp;
 }
@@ -132,7 +138,7 @@ async function trackerHost(code, onConn, isUp) {
   const { room, seal, open } = await lock(code), me = newId(), answers = new Map(), boxes = new Set(), hurry = new Set();
   let over = false;
   async function answer(offer) {
-    const pc = new RTCPeerConnection(ICE);
+    const pc = new RTCPeerConnection(ice());
     pc.ondatachannel = ({ channel }) => { const go = () => onConn(fromChannel(pc, channel)); if (channel.readyState === 'open') go(); else channel.onopen = go; };
     await pc.setRemoteDescription({ type: 'offer', sdp: offer });
     return describe(pc);
@@ -161,7 +167,7 @@ async function trackerHost(code, onConn, isUp) {
   };
 }
 async function trackerJoin(code) {
-  const { room, seal, open } = await lock(code), me = newId(), pc = new RTCPeerConnection(ICE), boxes = [], reasons = [];
+  const { room, seal, open } = await lock(code), me = newId(), pc = new RTCPeerConnection(ice()), boxes = [], reasons = [];
   let answered = false, over = false;
   try {
     const dc = pc.createDataChannel('game');
@@ -180,7 +186,7 @@ async function trackerJoin(code) {
       while (!answered && !over) { b.send({ uploaded: 0, downloaded: 0, left: 1, numwant: 8, offers: Array.from({ length: 8 }, () => ({ offer_id: newId(), offer: { type: 'offer', sdp } })) }); await sleep(3000); }
     }, e => { reasons.push(e.message); throw e; }));
     const allDown = Promise.allSettled(joined).then(all => (all.every(x => x.status === 'rejected') ? 0 : new Promise(() => {})));
-    await Promise.race([linked, allDown, sleep(9000).then(() => answered && Promise.race([linked, sleep(12000)]))]);
+    await Promise.race([linked, allDown, sleep(16000).then(() => answered && Promise.race([linked, sleep(15000)]))]);
     if (dc.readyState !== 'open') throw answered ? problem(3, NO_LINK, pc.iceConnectionState) : boxes.length ? problem(1, NO_ROOM) : problem(0, NO_SERVICE, reasons.join('/') || 'timeout');
     return fromChannel(pc, dc);
   } catch (e) { pc.close(); throw e; }
